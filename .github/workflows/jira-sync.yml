@@ -58,5 +58,5 @@ jobs:
           $CURL -X POST "$API/transitions" -d "{\"transition\":{\"id\":\"$TID\"}}"
 
           # 3) Asignar Code Reviewer
-          FIELDS=$(jq -n --arg f "$REVIEWER_FIELD" --arg id "$REVIEWER_ID" '{fields:{($f):{accountId:$id}}}')
+          FIELDS=$(jq -n --arg f "$REVIEWER_FIELD" --arg id "$REVIEWER_ID" '{fields:{($f):[{accountId:$id}]}}')
           $CURL -X PUT "$API" -d "$FIELDS"
