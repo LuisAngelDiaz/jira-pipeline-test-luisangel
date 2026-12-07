@@ -1,0 +1,62 @@
+name: Jira Sync
+
+on:
+  push:
+
+jobs:
+  jira:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Detectar clave del ticket
+        id: ticket
+        env:
+          BRANCH: ${{ github.ref_name }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          REGEX='[A-Z][A-Z0-9]+-[0-9]+'
+          KEY=$(echo "$BRANCH" | grep -oE "$REGEX" | head -1 || true)
+          if [ -z "$KEY" ]; then
+            KEY=$(echo "$MSG" | grep -oE "$REGEX" | head -1 || true)
+          fi
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+          if [ -z "$KEY" ]; then
+            echo "No hay clave de ticket. No se modifica Jira."
+          else
+            echo "Ticket detectado: $KEY"
+          fi
+
+      - name: Actualizar Jira
+        if: steps.ticket.outputs.key != ''
+        env:
+          KEY: ${{ steps.ticket.outputs.key }}
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          REVIEWER_ID: ${{ secrets.JIRA_REVIEWER_ACCOUNT_ID }}
+          REVIEWER_FIELD: ${{ secrets.JIRA_REVIEWER_FIELD_ID }}
+          AUTHOR: ${{ github.event.head_commit.author.name }}
+          BRANCH: ${{ github.ref_name }}
+          MSG: ${{ github.event.head_commit.message }}
+          URL: ${{ github.event.head_commit.url }}
+        run: |
+          API="$JIRA_BASE_URL/rest/api/3/issue/$KEY"
+          CURL="curl -sS --fail-with-body -u $JIRA_USER_EMAIL:$JIRA_API_TOKEN -H Content-Type:application/json"
+
+          # 1) Comentario (Jira v3 exige formato ADF)
+          BODY=$(jq -n --arg a "Autor: $AUTHOR" --arg b "Rama: $BRANCH" \
+                       --arg m "Mensaje: $MSG" --arg u "Commit: $URL" '
+            {body:{type:"doc",version:1,content:
+              ([$a,$b,$m,$u] | map({type:"paragraph",content:[{type:"text",text:.}]}))}}')
+          $CURL -X POST "$API/comment" -d "$BODY"
+
+          # 2) Buscar la transición hacia "Code Review" y ejecutarla
+          TID=$($CURL "$API/transitions" | jq -r '.transitions[] | select(.to.name=="Code Review") | .id')
+          if [ -z "$TID" ]; then
+            echo "No existe transición a Code Review desde el estado actual."
+            exit 1
+          fi
+          $CURL -X POST "$API/transitions" -d "{\"transition\":{\"id\":\"$TID\"}}"
+
+          # 3) Asignar Code Reviewer
+          FIELDS=$(jq -n --arg f "$REVIEWER_FIELD" --arg id "$REVIEWER_ID" '{fields:{($f):{accountId:$id}}}')
+          $CURL -X PUT "$API" -d "$FIELDS"
